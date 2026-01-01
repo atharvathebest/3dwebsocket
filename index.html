@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Smash Karts Online Clone</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Arial Black', sans-serif; }
+        #ui {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; padding: 20px; box-sizing: border-box;
+            color: white; text-shadow: 3px 3px 0px #000;
+        }
+        .hud-top { display: flex; justify-content: space-between; font-size: 24px; }
+        .hp-bar-container {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            width: 300px; height: 30px; background: rgba(0,0,0,0.5); border: 4px solid #fff;
+        }
+        #hp-fill { width: 100%; height: 100%; background: #ff2e2e; transition: 0.2s; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div class="hud-top">
+            <div>KILLS: <span id="kill-count">0</span></div>
+            <div style="color: #ffda00;">ONLINE PLAYERS: <span id="player-count">1</span></div>
+        </div>
+        <div class="hp-bar-container"><div id="hp-fill"></div></div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        const socket = io('http://localhost:3000');
+        const remotePlayers = {};
+        let myId = null;
+
+        // --- SCENE & GRAPHICS ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x40a9ff); // Bright cartoon blue
+        
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // Ground with Smash Karts Grid Style
+        const groundGeo = new THREE.PlaneGeometry(100, 100);
+        const groundMat = new THREE.MeshStandardMaterial({ color: 0x7cfc00 });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI/2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        const grid = new THREE.GridHelper(100, 40, 0x55aa55, 0x55aa55);
+        scene.add(grid);
+
+        const light = new THREE.DirectionalLight(0xffffff, 1.2);
+        light.position.set(10, 20, 10);
+        light.castShadow = true;
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+
+        // --- KART FACTORY ---
+        function createKart(color) {
+            const group = new THREE.Group();
+            const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.6, 2), new THREE.MeshStandardMaterial({color}));
+            body.castShadow = true;
+            body.position.y = 0.4;
+            group.add(body);
+            
+            // Add a "Face" to the kart to show direction
+            const visor = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.4, 0.5), new THREE.MeshStandardMaterial({color: 0x333333}));
+            visor.position.set(0, 0.8, 0.3);
+            group.add(visor);
+            
+            return group;
+        }
+
+        const playerKart = createKart(0x3498db);
+        scene.add(playerKart);
+
+        // --- NETWORK LOGIC ---
+        socket.on('currentPlayers', (players) => {
+            Object.keys(players).forEach((id) => {
+                if (id !== socket.id) {
+                    addRemotePlayer(id, players[id]);
+                }
+            });
+            document.getElementById('player-count').innerText = Object.keys(players).length;
+        });
+
+        socket.on('newPlayer', (data) => {
+            addRemotePlayer(data.id, data.info);
+        });
+
+        function addRemotePlayer(id, info) {
+            const kart = createKart(info.color);
+            scene.add(kart);
+            remotePlayers[id] = kart;
+        }
+
+        socket.on('playerMoved', (data) => {
+            if (remotePlayers[data.id]) {
+                remotePlayers[data.id].position.set(data.x, 0, data.z);
+                remotePlayers[data.id].rotation.y = data.ry;
+            }
+        });
+
+        socket.on('playerDisconnected', (id) => {
+            if (remotePlayers[id]) {
+                scene.remove(remotePlayers[id]);
+                delete remotePlayers[id];
+            }
+        });
+
+        // --- CONTROLS ---
+        const keys = {};
+        let speed = 0;
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        function update() {
+            // Movement logic
+            if (keys['ArrowUp'] || keys['KeyW']) speed += 0.01;
+            if (keys['ArrowDown'] || keys['KeyS']) speed -= 0.01;
+            if (keys['ArrowLeft'] || keys['KeyA']) playerKart.rotation.y += 0.05;
+            if (keys['ArrowRight'] || keys['KeyD']) playerKart.rotation.y -= 0.05;
+
+            speed *= 0.95; // Friction
+            playerKart.translateZ(speed);
+
+            // Send movement to server
+            socket.emit('playerMovement', {
+                x: playerKart.position.x,
+                z: playerKart.position.z,
+                ry: playerKart.rotation.y
+            });
+
+            // Camera follow
+            const relativeCameraOffset = new THREE.Vector3(0, 4, -8);
+            const cameraOffset = relativeCameraOffset.applyMatrix4(playerKart.matrixWorld);
+            camera.position.lerp(cameraOffset, 0.1);
+            camera.lookAt(playerKart.position);
+
+            renderer.render(scene, camera);
+            requestAnimationFrame(update);
+        }
+
+        update();
+    </script>
+</body>
+</html>
